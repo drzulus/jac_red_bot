@@ -26,8 +26,35 @@ Jackett JSON API агрегатора `jac.red` и отправляет выбр
 
 ## Установка
 
+### Быстрая установка на VPS (Debian / Ubuntu)
+
+Одна команда на чистом сервере — скрипт сам поставит системные зависимости
+(`git`, `python3`, `python3-venv`, `python3-pip`, `python3-libtorrent`),
+создаст `.venv`, установит Python-пакеты, скопирует `.env.example` в `.env` и
+зарегистрирует systemd-сервис `jac_red_bot.service` с автозапуском при
+загрузке (но **запускать его не будет**):
+
 ```bash
-cd /a0/usr/projects/jac_red_bot
+curl -fsSL https://raw.githubusercontent.com/drzulus/jac_red_bot/main/install.sh | bash
+```
+
+Скрипт работает от root и при запуске обычным пользователем сам повышает
+привилегии через `sudo`. Если запустить его из уже склонированной папки —
+репозиторий клонироваться не будет, а будет настроена текущая директория
+(иначе код кладётся в `/opt/jac_red_bot`).
+
+**Что делать после установки:**
+
+1. Заполни конфиг: `nano /opt/jac_red_bot/.env` — минимум `BOT_TOKEN`,
+   `ALLOWED_USERS`, `SYNO_URL`, `SYNO_USER`, `SYNO_PASS`, `SYNO_DESTINATION`.
+2. Запусти сервис: `sudo systemctl start jac_red_bot`.
+3. Смотри логи: `sudo journalctl -u jac_red_bot -f`.
+
+### Ручная установка
+
+```bash
+git clone https://github.com/drzulus/jac_red_bot.git
+cd jac_red_bot
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env      # затем отредактируй .env
