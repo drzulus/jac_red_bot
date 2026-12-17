@@ -1,0 +1,90 @@
+# --- Secrets: never commit ---------------------------------------------------
+.env
+.env.*
+!.env.example
+.a0proj/
+secrets.env
+variables.env
+*.pem
+*.key
+*.p12
+
+# --- Python -------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+sdist/
+wheels/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# --- Virtual environments -----------------------------------------------------
+venv/
+.venv/
+env/
+ENV/
+
+# --- Local databases and state -----------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+*.db-journal
+*.sqlite-journal
+users.json
+sessions/
+sessions.json
+*.session
+*.session-journal
+state.json
+data/
+storage/
+
+# --- Logs and runtime ---------------------------------------------------------
+*.log
+logs/
+bot.log
+nohup.out
+*.out
+*.pid
+*.seed
+*.pid.lock
+tmp/
+.cache/
+
+# --- Downloads / user files ---------------------------------------------------
+*.torrent
+!tests/**/*.torrent
+downloads/
+watch/
+media/
+posters/
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# --- Editors and OS -----------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Node (UI tooling) --------------------------------------------------------
+node_modules/
+.npm/
