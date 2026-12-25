@@ -141,7 +141,7 @@ info "Writing ${SYSTEMD_DIR}/${SERVICE_NAME}.service ..."
 mkdir -p "${SYSTEMD_DIR}"
 cat > "${SYSTEMD_DIR}/${SERVICE_NAME}.service" <<EOF
 [Unit]
-Description=JacRed Telegram bot (Synology Download Station delivery)
+Description=JacRed Telegram bot (qBittorrent watch-folder delivery)
 Documentation=https://github.com/drzulus/jac_red_bot
 After=network-online.target
 Wants=network-online.target
@@ -198,11 +198,13 @@ NEXT STEPS
      SYNO_URL=         NAS address, e.g. http://192.168.1.10:5000
      SYNO_USER=        Synology username
      SYNO_PASS=        Synology password
-     SYNO_DESTINATION= folder the Download Station Watch Folder task monitors
+     SYNO_DESTINATION= folder qBittorrent monitors for .torrent files (e.g. /video/watch)
 
    Optional: JACRED_* endpoints, WATCH_FOLDER, TORRENT_CACHE_URLS,
    LIBTORRENT_PYTHON, EXTRA_TRACKERS, TOP_LIMIT, REQUEST_TIMEOUT,
-   MAX_RETRIES, LOG_LEVEL (see comments in .env.example).
+   MAX_RETRIES, LOG_LEVEL, and the qBittorrent magnet fallback
+   (QBIT_URL, QBIT_USER, QBIT_PASS, QBIT_CATEGORY, QBIT_SAVEPATH)
+   (see comments in .env.example).
 
 2. Start the service:
      sudo systemctl start ${SERVICE_NAME}
