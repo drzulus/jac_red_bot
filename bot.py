@@ -40,6 +40,7 @@ from aiogram.types import (
 from dotenv import load_dotenv
 
 import posters
+import qbit
 import ui
 
 log = logging.getLogger("jac_red_bot")
@@ -461,6 +462,12 @@ class Config:
     top_limit: int
     request_timeout: float
     max_retries: int
+    # qBittorrent WebUI API: magnet fallback when no .torrent is resolvable.
+    qbit_url: str = ""
+    qbit_user: str = ""
+    qbit_pass: str = ""
+    qbit_category: str = ""
+    qbit_savepath: str = ""
 
 
 def _env_str(name: str, default: str = "") -> str:
@@ -539,6 +546,11 @@ def load_config(env_file: str | None = None, *, strict: bool = True) -> Config:
         torrent_cache_urls=_env_str("TORRENT_CACHE_URLS"),
         libtorrent_python=_env_str("LIBTORRENT_PYTHON", "python3"),
         max_retries=max(0, _env_int("MAX_RETRIES", 3)),
+        qbit_url=_env_str("QBIT_URL").rstrip("/"),
+        qbit_user=_env_str("QBIT_USER"),
+        qbit_pass=_env_str("QBIT_PASS"),
+        qbit_category=_env_str("QBIT_CATEGORY"),
+        qbit_savepath=_env_str("QBIT_SAVEPATH"),
     )
 
 
@@ -1296,6 +1308,7 @@ class BotApp:
         self.allow_anonymous = allow_anonymous
         self.jacred = JacRedClient(config, session)
         self.synology = SynologyClient(config, session)
+        self.qbit = qbit.QBittorrentClient(config, session)
         self.writer = WatchFolderWriter(config.watch_folder)
         self.store: SearchStore = SearchStore()
         self.poster_store: PosterStore = PosterStore()
@@ -1324,7 +1337,7 @@ class BotApp:
                 return
             await message.answer(
                 "Привет! Отправь название фильма или сериала текстом — найду раздачи "
-                "через JacRed и отправлю выбранную в Download Station."
+                "через JacRed и отправлю выбранную в qBittorrent."
             )
 
         @self.dp.message(Command("help"))
@@ -1338,7 +1351,7 @@ class BotApp:
                 "(без разда с 0 сидами)\n"
                 "3. Кнопки <b>Все / 1080p / 4K / До 5 ГБ</b> фильтруют выдачу, "
                 "<b>⬅️ / ➡️</b> листают страницы\n"
-                "4. Нажми <b>⬇️ номер</b> — .torrent загрузится в Download Station"
+                "4. Нажми <b>⬇️ номер</b> — .torrent загрузится в qBittorrent"
             )
 
         @self.dp.message(Command("search"))
@@ -1681,7 +1694,7 @@ class BotApp:
             return
 
         release = visible[index - 1]
-        await callback.answer("Загружаю .torrent в Download Station …", show_alert=False)
+        await callback.answer("Отправляю раздачу в qBittorrent …", show_alert=False)
 
         header = (
             f"<b>{html.escape(release.title)}</b>\n"
@@ -1694,10 +1707,10 @@ class BotApp:
             self.session, self.config, release.magnet, self.config.watch_folder
         )
         if payload is None:
-            await self._answer(
-                callback,
-                f"⚠️ {header}\n{html.escape(error)}",
-            )
+            # Fallback: no binary .torrent could be resolved (caches served
+            # HTML/captcha, libtorrent found no DHT peers). Hand the enriched
+            # magnet straight to qBittorrent instead of failing outright.
+            await self._fallback_to_qbit(callback, header, release)
             return
 
         filename = f"{sanitize_filename(release.title)}.torrent"
@@ -1720,7 +1733,7 @@ class BotApp:
         )
 
         # Delivery: upload the .torrent into the NAS watch folder and stop.
-        # Download Station's Watch Folder task takes it from there.
+        # qBittorrent monitors this folder and picks the file up from there.
         if self.synology.enabled:
             try:
                 await self.synology.add_torrent_file(
@@ -1731,22 +1744,22 @@ class BotApp:
                 await self._answer(
                     callback,
                     f"🚀 {header}\n"
-                    "Файл .torrent загружен в папку мониторинга Download Station "
-                    f"({len(payload)} bytes, източник: {html.escape(str(source))})",
+                    "Файл .torrent загружен в папку мониторинга qBittorrent "
+                    f"({len(payload)} bytes, источник: {html.escape(str(source))})",
                 )
             except SynologyError as exc:
                 log.warning("Synology API rejected torrent: %s", exc)
                 await self._answer(
                     callback,
                     f"⚠️ {header}\n"
-                    f"Download Station отклонил раздачу: {html.escape(str(exc))}",
+                    f"Synology отклонил раздачу: {html.escape(str(exc))}",
                 )
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 log.exception("Synology request failed")
                 await self._answer(
                     callback,
                     f"⚠️ {header}\n"
-                    f"Download Station недоступен: {html.escape(str(exc))}",
+                    f"Synology недоступен: {html.escape(str(exc))}",
                 )
             return
 
@@ -1769,6 +1782,60 @@ class BotApp:
             f"✅ {header}\n"
             f"SYNO_URL не задан, .torrent сохранён в watch-папку:\n"
             f"📁 <code>{html.escape(str(path))}</code> из {html.escape(str(source))}",
+        )
+
+    async def _fallback_to_qbit(
+        self, callback: CallbackQuery, header: str, release: Release
+    ) -> None:
+        """Send the enriched magnet straight to qBittorrent.
+
+        Used when neither the HTTP caches nor libtorrent could produce a
+        binary .torrent. The magnet is enriched with public/extra trackers
+        (if not already present) and handed to the qBittorrent WebUI API.
+        Only reports an error when qBittorrent is unconfigured or rejects it.
+        """
+        if not self.qbit.is_configured:
+            await self._answer(
+                callback,
+                f"⚠️ {header}\n"
+                "Не удалось получить .torrent файл и qBittorrent не настроен "
+                "(задай QBIT_URL/QBIT_USER/QBIT_PASS).",
+            )
+            return
+
+        # Enrich the magnet with working trackers before handing it over.
+        trackers = list(PUBLIC_TRACKERS) + list(self.config.extra_trackers)
+        magnet = add_public_trackers(release.magnet, trackers)
+
+        try:
+            await self.qbit.add_magnet(
+                magnet,
+                category=self.config.qbit_category,
+                savepath=self.config.qbit_savepath,
+            )
+        except qbit.QBittorrentError as exc:
+            log.warning("qBittorrent rejected magnet: %s", exc)
+            await self._answer(
+                callback,
+                f"⚠️ {header}\n"
+                f"qBittorrent отклонил magnet-ссылку: {html.escape(str(exc))}",
+            )
+            return
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            log.exception("qBittorrent request failed")
+            await self._answer(
+                callback,
+                f"⚠️ {header}\n"
+                f"qBittorrent недоступен: {html.escape(str(exc))}",
+            )
+            return
+
+        log.info("Sent magnet to qBittorrent for %r", release.title)
+        await self._answer(
+            callback,
+            f"🧲 {header}\n"
+            "Файл .torrent недоступен в кэшах — magnet-ссылка передана "
+            "напрямую в qBittorrent",
         )
 
     async def _answer(self, callback: CallbackQuery, text: str) -> None:
