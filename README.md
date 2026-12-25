@@ -1,8 +1,12 @@
-# JacRed → Synology Download Station Telegram Bot
+# JacRed → qBittorrent Telegram Bot
 
 Асинхронный Telegram-бот на **aiogram 3.x + aiohttp**: ищет раздачи через
 Jackett JSON API агрегатора `jac.red` и отправляет выбранную раздачу на
-скачивание в Synology Download Station.
+скачивание в **qBittorrent**, который мониторит папку `/video/watch` на NAS.
+
+Основной путь — загрузка бинарного `.torrent` в эту папку через Synology
+FileStation. Если `.torrent` получить не удаётся, бот отправляет обогащённую
+magnet-ссылку напрямую в qBittorrent WebUI API (fallback, модуль `qbit.py`).
 
 ## Как это работает
 
@@ -14,12 +18,17 @@ Jackett JSON API агрегатора `jac.red` и отправляет выбр
    резервные трекеры.
 6. Приходит сообщение с нумерованным списком (Название / Трекер / Размер / Сиды)
    и инлайн-кнопками `1 … 10`.
-7. По нажатию кнопки из magnet берётся бинарный `.torrent` и загружается через
-   `SYNO.FileStation.Upload` в папку мониторинга Download Station
-   (`SYNO_DESTINATION`, обычно `/video`). Задачу создаёт сам NAS — там включена
-   задача Watch Folder, которая подхватывает файл из этой папки и удаляет его.
-   Запись `.torrent` в локальный `WATCH_FOLDER` остаётся только как фолбэк, если
-   `SYNO_URL` не задан.
+7. По нажатию кнопки бот пытается получить бинарный `.torrent` (HTTP-кэши →
+   libtorrent) и загружает его через `SYNO.FileStation.Upload` в папку
+   `/video/watch`, которую мониторит **qBittorrent**. Задачу создаёт сам
+   qBittorrent — он подхватывает файл из этой папки.
+8. **Fallback:** если `.torrent` получить не удалось (кэши отдали HTML/капчу,
+   libtorrent не нашёл пиров по DHT за 20 сек), бот не возвращает ошибку, а
+   отправляет обогащённую трекерами magnet-ссылку напрямую в **qBittorrent
+   WebUI API** (`qbit.py`). Пользователь получает сообщение
+   `🧲 Файл .torrent недоступен в кэшах — magnet-ссылка передана напрямую в
+   qBittorrent`. Ошибка показывается только если qBittorrent не настроен
+   (`QBIT_URL` пуст) или отклонил magnet.
 
 
 Результаты поиска хранятся в памяти по `user_id` и живут 30 минут.
@@ -99,9 +108,13 @@ README.
 | `JACRED_APIKEY` | нет | публичный инстанс работает с пустой строкой |
 | `JACRED_QUERY_PARAM` | нет | имя параметра запроса (Jackett — `Query`) |
 | `JACRED_USER_AGENT` | нет | браузерный UA, иначе `403` |
-| `SYNO_URL` / `SYNO_USER` / `SYNO_PASS` | рекомендовано | прямой вызов Download Station API | 
-| `SYNO_DESTINATION` | нет | папка назначения в Download Station |
+| `SYNO_URL` / `SYNO_USER` / `SYNO_PASS` | рекомендовано | прямой вызов FileStation API |
+| `SYNO_DESTINATION` | нет | папка назначения (watch-папка qBittorrent, обычно `/video/watch`) |
 | `WATCH_FOLDER` | нет | фолбэк: запись `.torrent`, если `SYNO_URL` не задан |
+| `QBIT_URL` | нет | URL WebUI qBittorrent; пустой = fallback выключен |
+| `QBIT_USER` / `QBIT_PASS` | нет | логин/пароль WebUI qBittorrent |
+| `QBIT_CATEGORY` | нет | категория в qBittorrent (например `movies`); пусто = без категории |
+| `QBIT_SAVEPATH` | нет | путь сохранения в qBittorrent; пусто = путь по умолчанию |
 | `TOP_LIMIT` | нет | сколько результатов хранить на запрос (1–50, деф. 45) |
 | `REQUEST_TIMEOUT` / `MAX_RETRIES` | нет | таймаут и число повторов |
 | `LOG_LEVEL` | нет | `DEBUG` / `INFO` / `WARNING` |
@@ -111,8 +124,8 @@ README.
 
 ## Получение .torrent файла
 
-Бот больше не отправляет magnet-ссылки, а скачивает бинарный `.torrent` файл и
-передаёт его в Download Station через `multipart/form-data` (поле `file`).
+Бот скачивает бинарный `.torrent` файл и передаёт его в watch-папку qBittorrent
+через `multipart/form-data` (поле `file`).
 
 **Двухуровневое получение по InfoHash** (40-символьный hex из `urn:btih:`):
 
@@ -124,14 +137,16 @@ README.
    ставит `python3-libtorrent`, добавляет magnet в upload_mode, ждёт метаданные
    (20 сек) и сохраняет bencoded `.torrent`. Нужен, потому что бот работает в venv
    без system-site-packages.
-3. Если оба способа не сработали — пользователю приходит сообщение, что метаданные
-   недоступны (нет сидов / трекер заблокирован).
+3. Если оба способа не сработали — вместо ошибки бот переходит к **fallback в
+   qBittorrent**: обогащённая magnet-ссылка отправляется напрямую в WebUI API
+   (`qbit.py`). Ошибка пользователю показывается только если qBittorrent не
+   настроен или отклонил magnet.
 
 ## Публичные трекеры
 
-Перед отправкой `MagnetUri` в Download Station бот дописывает к ссылке
-список публичных трекеров (параметры `&tr=...`, URL-кодированные), если их
-там ещё нет. 
+Перед отправкой `MagnetUri` в qBittorrent (или в watch-папку) бот дописывает к
+ссылке список публичных трекеров (параметры `&tr=...`, URL-кодированные), если
+их там ещё нет. 
 
 Список задаётся константой `PUBLIC_TRACKERS` в `bot.py` (те же четыре
 announcer'а используются и для инъекции в скачанный `.torrent` через
@@ -146,27 +161,35 @@ BitTorrent-клиенты также дедуплицируют одинаков
 
 ## Доставка .torrent на NAS (одна загрузка в watch-папку)
 
-Задачу создаёт не бот, а сам NAS: в Download Station настроена задача **Watch
-Folder**, которая следит за папкой из `SYNO_DESTINATION` (обычно `video` ->
-`/video`). Поэтому доставка — это ровно один вызов:
+Задачу создаёт не бот, а сам **qBittorrent**: он мониторит папку `/video/watch`
+и подхватывает из неё `.torrent` файлы. Поэтому доставка — это ровно один вызов:
 
 1. **`SYNO.FileStation.Upload`** (`version=2`, `entry.cgi`) — кладёт `.torrent` в
-   папку из `SYNO_DESTINATION`. Путь обязан начинать c `/`: `video` -> `/video`.
-   Имя файла `bot_<INFO_HASH>.torrent`, чтобы не перезаписывать чужие раздачи.
+   папку `/video/watch`. Путь обязан начинать c `/`. Имя файла
+   `bot_<INFO_HASH>.torrent`, чтобы не перезаписывать чужие раздачи.
 
 На этом всё. Два шага старой схемы удалены намеренно:
 
-- **`DownloadStation/task.cgi` create больше не вызывается.** На этом NAS он
-  отвечает ошибкой `105`, а с включённым Watch Folder он просто дублировал бы
-  задачу, которую создаёт сам NAS.
-- **Загруженный файл больше не удаляется.** Download Station сам забирает `.torrent`
+- **`DownloadStation/task.cgi` create больше не вызывается.** Задачу создаёт сам
+  qBittorrent, подхвативший `.torrent` из watch-папки.
+- **Загруженный файл больше не удаляется.** qBittorrent сам забирает `.torrent`
   из просматриваемой папки; удаление из бота гналось бы с вотчером за данные.
 
 `_sid` уходит в query-параметре `?_sid=`, логин `auth.cgi` выполняется один раз
 на клиента и переиспользуется.
 
 После успешной загрузки пользователь получает сообщение
-`🚀 Файл .torrent загружен в папку мониторинга Download Station`.
+`🚀 Файл .torrent загружен в папку мониторинга qBittorrent`.
+
+### Fallback: magnet напрямую в qBittorrent
+
+Если `.torrent` получить не удалось (кэши отдали HTML/капчу, libtorrent не нашёл
+пиров по DHT за 20 сек), бот вызывает `qbit.py` и отправляет обогащённую
+magnet-ссылку в `POST {QBIT_URL}/api/v2/torrents/add`. Клиент логинится через
+`/api/v2/auth/login`, хранит cookie `SID` и при ответе `403` (сессия протухла)
+перелогинивается один раз и повторяет запрос. Успех — статус `200` и текст
+`Ok.`; тогда пользователь получает
+`🧲 Файл .torrent недоступен в кэшах — magnet-ссылка передана напрямую в qBittorrent`.
 
 ### Форма multipart для FileStation.Upload (проверено на NAS)
 
@@ -190,9 +213,9 @@ Folder**, которая следит за папкой из `SYNO_DESTINATION` 
 | `105` | у сессии нет прав на это действие |
 | `106` / `119` | сессия истекла или не найдена |
 
-Поэтому `105` на `task.cgi create` означает не «нет прав на папку», а
-отсутствие у учётной записи права на пакет Download Station целиком — проверять
-его в DSM (Панель управления → Привилегии → пользовательский → Download Station).
+Код `105` означает не «нет прав на папку», а отсутствие у учётной записи права
+на соответствующий пакет File Station — проверять его в DSM (Панель управления →
+Привилегии → пользовательский → File Station).
 
 ### Сохранность InfoHash при инъекции трекеров
 
@@ -208,19 +231,23 @@ InfoHash не разъехался с magnet, по которому релиз �
   повторяются с backoff `1s → 2s → 4s` (`MAX_RETRIES`).
 - HTML вместо JSON распознаётся отдельным сообщением (`проверь JACRED_API_PATH`).
 - Пустой результат или отсутствие сидов — отдельное сообщение, без кнопок.
-- Отказ Download Station API (включая коды DSM) показывается пользователю
-  дословно, traceback уходит в лог.
+- Отказ FileStation API (включая коды DSM) показывается пользователю дословно,
+  traceback уходит в лог.
+- Если `.torrent` не получен, а qBittorrent не настроен или отклонил magnet —
+  пользователю сообщается об ошибке (упоминания Download Station убраны).
 - Ошибка записи в `WATCH_FOLDER` (фолбэк) показывается пользователю.
 - Немагнитное значение отклоняется до отправки HTTP-запроса.
 
 ## Тесты
 
 ```bash
+pytest tests/ -q                               # весь набор (44 теста)
 .venv/bin/python tests/test_smoke.py           # парсинг, фильтрация, имена файлов
 .venv/bin/python tests/test_handlers.py        # логика хендлеров и доступ
 .venv/bin/python tests/test_synology_mock.py   # запросы к mock-серверу DSM
+.venv/bin/python tests/test_qbit.py            # QBittorrentClient: логин, magnet, перелогин
 .venv/bin/python tests/test_live_jacred.py Дюна # живой запрос к jac.red
 ```
 
-Токен Telegram не нужен: хендлеры проверяются на подставных объектах, а
-Synology — на локальном mock-сервере.
+Токен Telegram не нужен: хендлеры проверяются на подставных объектах, Synology и
+qBittorrent — на локальных mock-серверах.
